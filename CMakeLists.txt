@@ -8,7 +8,7 @@ else()
     message(STATUS "Found Geode: $ENV{GEODE_SDK}")
 endif()
 
-project(GlassHover VERSION 1.0.0)
+project(GlassHover VERSION 1.0.1)
 add_library(${PROJECT_NAME} SHARED src/main.cpp)
 
 add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)

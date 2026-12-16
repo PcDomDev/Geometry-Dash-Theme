@@ -9,6 +9,7 @@ using namespace geode::prelude;
 
 static constexpr float SWEEP_SECONDS = 0.45f;   // duration of one sweep
 static constexpr float MAX_BUTTON_SIZE = 320.f; // ignore huge sprites (backgrounds, banners)
+static constexpr float MIN_BUTTON_SIZE = 16.f;  // ignore tiny sprites (dots, arrows)
 
 class $modify(GlassButton, CCMenuItemSpriteExtra) {
     struct Fields {
@@ -22,31 +23,65 @@ class $modify(GlassButton, CCMenuItemSpriteExtra) {
         if (!CCMenuItemSpriteExtra::init(normalSprite, selectedSprite, target, callback)) return false;
 
         auto spr = typeinfo_cast<CCSprite*>(normalSprite);
-        if (!spr || !spr->displayFrame()) return true;
+        if (!spr) return true;
         auto size = spr->getContentSize();
-        if (size.width > MAX_BUTTON_SIZE || size.height > MAX_BUTTON_SIZE || size.width < 16.f) return true;
+        if (size.width > MAX_BUTTON_SIZE || size.height > MAX_BUTTON_SIZE
+            || size.width < MIN_BUTTON_SIZE || size.height < MIN_BUTTON_SIZE) return true;
 
         auto band = CCSprite::create("glass-sheen.png"_spr);
-        if (!band) return true;
+        if (!band) {
+            static bool warned = false;
+            if (!warned) {
+                warned = true;
+                log::error("GlassHover: glass-sheen.png did not load");
+            }
+            return true;
+        }
+
+        // Stencil = the button's own picture. Sprites loaded from a plain .png file
+        // (not from a spritesheet) have no display frame, so build it from the texture.
+        CCSprite* stencil = nullptr;
+        if (auto frame = spr->displayFrame()) {
+            stencil = CCSprite::createWithSpriteFrame(frame);
+        } else if (auto tex = spr->getTexture()) {
+            stencil = CCSprite::createWithTexture(tex);
+            if (stencil) {
+                stencil->setTextureRect(spr->getTextureRect());
+                auto stencilSize = stencil->getContentSize();
+                if (stencilSize.width > 0.f && stencilSize.height > 0.f) {
+                    stencil->setScaleX(size.width / stencilSize.width);
+                    stencil->setScaleY(size.height / stencilSize.height);
+                }
+            }
+        }
+        if (!stencil) return true;
+
+        stencil->setAnchorPoint({ 0.5f, 0.5f });
+        stencil->setPosition({ size.width / 2, size.height / 2 });
+
+        auto clip = CCClippingNode::create(stencil);
+        if (!clip) return true;
+        clip->setAlphaThreshold(0.25f);
+        clip->setContentSize(size);
+        clip->setZOrder(100);
+
         band->setBlendFunc({ GL_SRC_ALPHA, GL_ONE });          // additive: only adds light
         band->setScaleX(size.width * 0.9f / band->getContentSize().width);
         band->setScaleY(size.height * 1.5f / band->getContentSize().height);
         band->setPosition({ -size.width, size.height / 2 });
         band->setOpacity(0);
-
-        // clip the band to the button's own silhouette so light never leaks outside the shape
-        auto stencil = CCSprite::createWithSpriteFrame(spr->displayFrame());
-        stencil->setPosition({ size.width / 2, size.height / 2 });
-        auto clip = CCClippingNode::create(stencil);
-        clip->setAlphaThreshold(0.25f);
-        clip->setContentSize(size);
-        clip->setZOrder(100);
         clip->addChild(band);
         spr->addChild(clip);
 
         auto f = m_fields.self();
         f->band = band;
         f->size = size;
+
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            log::info("GlassHover: sheen attached to the first button ({}x{})", size.width, size.height);
+        }
         return true;
     }
 
