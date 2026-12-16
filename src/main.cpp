@@ -59,7 +59,7 @@ class $modify(GlassButton, CCMenuItemSpriteExtra) {
 
         bool over = this->isSelected();   // pressed (works on mobile too)
 #ifndef GEODE_IS_MOBILE
-        if (!over && this->isEnabled() && nodeIsVisible(this)) {
+        if (!over && this->isEnabled() && this->isVisible()) {
             // [tweak 2] getMousePos() should be in the same coordinate space as touches; if hover is offset, convert it here
             auto local = this->convertToNodeSpace(getMousePos());
             auto s = this->getContentSize();
