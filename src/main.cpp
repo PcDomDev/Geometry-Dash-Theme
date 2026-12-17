@@ -3,6 +3,7 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CCMenuItemSpriteExtra.hpp>
 #include <Geode/cocos/misc_nodes/CCClippingNode.h>
+#include <Geode/cocos/actions/CCActionInterval.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -21,16 +22,84 @@ static double nowSeconds() {
 }
 static double s_lastIdleStart = 0.0;
 
-class $modify(GlassButton, CCMenuItemSpriteExtra) {
-    struct Fields {
-        CCSprite* band = nullptr;   // the moving light band
-        CCSize size {};
-        float t = 1.f;              // sweep progress 0..1 (1 = idle)
-        float strength = 1.f;       // 1 = hover/press, <1 = soft idle shimmer
-        float idleTimer = 0.f;      // seconds until this button wants to shimmer again
-        bool wasOver = false;
-    };
+// Per-frame driver attached to the button with runAction().
+// Cocos stops the action automatically when the button is destroyed or leaves the scene,
+// so no timer can outlive the button. (Overriding visit() does not work here because Geode
+// on Windows does not hook CCMenuItemSpriteExtra::visit / CCNode::visit.)
+class GlassTicker : public CCActionInterval {
+public:
+    static GlassTicker* create(CCSprite* band, CCSize const& size) {
+        auto ret = new GlassTicker();
+        if (ret && ret->initWithDuration(0.f)) {
+            ret->m_band = band;
+            ret->m_size = size;
+            ret->m_idleTimer = 1.f + rand01() * static_cast<float>(Mod::get()->getSettingValue<double>("idle-interval"));
+            ret->autorelease();
+            return ret;
+        }
+        CC_SAFE_DELETE(ret);
+        return nullptr;
+    }
 
+    void startWithTarget(CCNode* target) override {
+        CCActionInterval::startWithTarget(target);
+    }
+
+    void step(float dt) override {
+        auto item = static_cast<CCMenuItemSpriteExtra*>(m_pTarget);
+        if (!item || !m_band) return;
+
+        bool over = item->isSelected();   // pressed (works on mobile too)
+#ifndef GEODE_IS_MOBILE
+        if (!over && item->isEnabled() && nodeIsVisible(item)) {
+            auto local = item->convertToNodeSpace(cocos::getMousePos());
+            over = CCRect { 0.f, 0.f, m_size.width, m_size.height }.containsPoint(local);
+        }
+#endif
+        if (over && !m_wasOver) { m_t = 0.f; m_strength = 1.f; }    // restart the sweep on enter / press
+        m_wasOver = over;
+
+        // soft idle shimmer: when nothing is happening on this button, it occasionally lets one band pass
+        auto mod = Mod::get();
+        if (!over && m_t >= 1.f && mod->getSettingValue<bool>("idle-shimmer") && item->isEnabled() && nodeIsVisible(item)) {
+            m_idleTimer -= dt;
+            if (m_idleTimer <= 0.f) {
+                double now = nowSeconds();
+                float interval = static_cast<float>(mod->getSettingValue<double>("idle-interval"));
+                if (now - s_lastIdleStart > IDLE_GATE_SECONDS) {   // global gate: one shimmer at a time
+                    s_lastIdleStart = now;
+                    m_t = 0.f;
+                    m_strength = 0.55f;
+                }
+                m_idleTimer = interval * (0.7f + 0.6f * rand01());
+            }
+        }
+
+        if (m_t < 1.f) {
+            m_t = std::min(1.f, m_t + std::max(0.f, dt) / SWEEP_SECONDS);
+            float e = m_t * m_t * (3.f - 2.f * m_t);                       // smoothstep
+            m_band->setPositionX(-0.6f * m_size.width + e * 2.2f * m_size.width);
+            m_band->setOpacity(static_cast<GLubyte>(std::sin(m_t * 3.14159f) * 190.f * m_strength));
+        } else {
+            m_band->setOpacity(0);
+        }
+    }
+
+    bool isDone() override { return false; }
+    CCActionInterval* reverse() override { return nullptr; }
+    void update(float) override {}
+    CCObject* copyWithZone(CCZone*) override { return nullptr; }
+
+private:
+    CCSprite* m_band = nullptr;
+    CCSize m_size {};
+    float m_t = 1.f;            // sweep progress 0..1 (1 = idle)
+    float m_strength = 1.f;     // 1 = hover/press, <1 = soft idle shimmer
+    float m_idleTimer = 0.f;    // seconds until this button wants to shimmer again
+    bool m_wasOver = false;
+};
+
+class $modify(GlassButton, CCMenuItemSpriteExtra) {
     bool init(CCNode* normalSprite, CCNode* selectedSprite, CCObject* target, SEL_MenuHandler callback) {
         if (!CCMenuItemSpriteExtra::init(normalSprite, selectedSprite, target, callback)) return false;
 
@@ -83,56 +152,16 @@ class $modify(GlassButton, CCMenuItemSpriteExtra) {
         clip->addChild(band);
         spr->addChild(clip);
 
-        auto f = m_fields.self();
-        f->band = band;
-        f->size = size;
-        f->idleTimer = 1.f + rand01() * static_cast<float>(Mod::get()->getSettingValue<double>("idle-interval"));
+        // This is an action (not a scheduler timer), so it is tied to the button's lifetime.
+        if (auto ticker = GlassTicker::create(band, size)) {
+            this->runAction(ticker);
+        }
+
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            log::info("GlassHover: sheen attached to the first button ({}x{})", size.width, size.height);
+        }
         return true;
-    }
-
-    // Runs every frame while the button is on screen. No timer, so nothing can outlive the button.
-    void visit() override {
-        tickGlass(CCDirector::sharedDirector()->getDeltaTime());
-        CCMenuItemSpriteExtra::visit();
-    }
-
-    void tickGlass(float dt) {
-        auto f = m_fields.self();
-        if (!f->band) return;
-
-        bool over = this->isSelected();   // pressed (works on mobile too)
-#ifndef GEODE_IS_MOBILE
-        if (!over && this->isEnabled() && this->isVisible()) {
-            auto local = this->convertToNodeSpace(getMousePos());
-            auto s = this->getContentSize();
-            over = CCRect { 0.f, 0.f, s.width, s.height }.containsPoint(local);
-        }
-#endif
-        if (over && !f->wasOver) { f->t = 0.f; f->strength = 1.f; }    // restart the sweep on enter / press
-        f->wasOver = over;
-
-        // soft idle shimmer: when nothing is happening on this button, it occasionally lets one band pass
-        auto mod = Mod::get();
-        if (!over && f->t >= 1.f && mod->getSettingValue<bool>("idle-shimmer") && this->isEnabled() && this->isVisible()) {
-            f->idleTimer -= dt;
-            if (f->idleTimer <= 0.f) {
-                double now = nowSeconds();
-                float interval = static_cast<float>(mod->getSettingValue<double>("idle-interval"));
-                if (now - s_lastIdleStart > IDLE_GATE_SECONDS) {   // global gate: one shimmer at a time
-                    s_lastIdleStart = now;
-                    f->t = 0.f; f->strength = 0.55f;
-                }
-                f->idleTimer = interval * (0.7f + 0.6f * rand01());
-            }
-        }
-
-        if (f->t < 1.f) {
-            f->t = std::min(1.f, f->t + dt / SWEEP_SECONDS);
-            float e = f->t * f->t * (3.f - 2.f * f->t);                       // smoothstep
-            f->band->setPositionX(-0.6f * f->size.width + e * 2.2f * f->size.width);
-            f->band->setOpacity(static_cast<GLubyte>(std::sin(f->t * 3.14159f) * 190.f * f->strength));
-        } else {
-            f->band->setOpacity(0);
-        }
     }
 };
