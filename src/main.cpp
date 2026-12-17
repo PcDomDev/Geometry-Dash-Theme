@@ -15,6 +15,14 @@ static constexpr float MIN_BUTTON_SIZE = 12.f;   // ignore tiny sprites (dots, a
 static constexpr int SHEEN_CLIP_TAG = 0x51A5001;
 static constexpr int SHEEN_BAND_TAG = 0x51A5002;
 
+// Where the button's picture sits inside the button node, in the button's own coordinates.
+static void syncClipToPicture(CCMenuItemSpriteExtra* item, CCClippingNode* clip) {
+    auto normal = item->getNormalImage();
+    if (!normal) return;
+    clip->setPosition(item->convertToNodeSpace(normal->convertToWorldSpace(CCPointZero)));
+    clip->setScale(normal->getScale());
+}
+
 // True when the node and all its parents are running, visible and not fully transparent.
 static bool isShown(CCNode* node) {
     if (!node || !node->isRunning()) return false;
@@ -49,15 +57,21 @@ public:
         auto band = clip ? static_cast<CCSprite*>(clip->getChildByTag(SHEEN_BAND_TAG)) : nullptr;
         if (!clip || !band) return;
 
+        syncClipToPicture(item, clip);
+
         bool shown = item->isEnabled() && isShown(item);
         bool pressed = shown && item->isSelected();
         bool over = pressed;
 #ifndef GEODE_IS_MOBILE
         if (!over && shown) {
             auto size = clip->getContentSize();
-            if (size.width > 0.f && size.height > 0.f) {
+            auto scale = clip->getScale();
+            auto origin = clip->getPosition();
+            float w = size.width * scale;
+            float h = size.height * scale;
+            if (w > 0.f && h > 0.f) {
                 auto local = item->convertToNodeSpace(cocos::getMousePos());
-                over = CCRect { 0.f, 0.f, size.width, size.height }.containsPoint(local);
+                over = CCRect { origin.x, origin.y, w, h }.containsPoint(local);
             }
         }
 #endif
@@ -156,6 +170,7 @@ class $modify(GlassButton, CCMenuItemSpriteExtra) {
         // The overlay is a child of the button (not of its picture), so it stays in place even
         // when the game swaps or hides the normal sprite.
         this->addChild(clip, 100, SHEEN_CLIP_TAG);
+        syncClipToPicture(this, clip);
 
         // This is an action (not a scheduler timer), so it is tied to the button's lifetime.
         if (auto ticker = GlassTicker::create()) {
