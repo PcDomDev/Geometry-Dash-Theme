@@ -1,15 +1,18 @@
 // Glass Hover — a light band sweeps over a button when the cursor enters it (desktop), when it is pressed,
 // and (softly, one button at a time) on its own every few seconds.
-// DRAFT: written against the Geode docs, not compiled or tested in-game. See README.md for the 3 spots most likely to need a tweak.
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CCMenuItemSpriteExtra.hpp>
+#include <Geode/cocos/misc_nodes/CCClippingNode.h>
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 
 using namespace geode::prelude;
 
 static constexpr float SWEEP_SECONDS = 0.45f;   // duration of one sweep
 static constexpr float MAX_BUTTON_SIZE = 320.f; // ignore huge sprites (backgrounds, banners)
+static constexpr float MIN_BUTTON_SIZE = 16.f;  // ignore tiny sprites (dots, arrows)
 static constexpr double IDLE_GATE_SECONDS = 1.4;  // at most one idle shimmer on screen per this many seconds
 
 static float rand01() { return static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX); }
@@ -28,25 +31,50 @@ class $modify(GlassButton, CCMenuItemSpriteExtra) {
         bool wasOver = false;
     };
 
-    // [tweak 1] if this signature does not match your Geode/GD version, hook the matching init overload
     bool init(CCNode* normalSprite, CCNode* selectedSprite, CCObject* target, SEL_MenuHandler callback) {
         if (!CCMenuItemSpriteExtra::init(normalSprite, selectedSprite, target, callback)) return false;
 
         auto spr = typeinfo_cast<CCSprite*>(normalSprite);
-        if (!spr || !spr->displayFrame()) return true;
+        if (!spr) return true;
         auto size = spr->getContentSize();
-        if (size.width > MAX_BUTTON_SIZE || size.height > MAX_BUTTON_SIZE || size.width < 16.f) return true;
+        if (size.width > MAX_BUTTON_SIZE || size.height > MAX_BUTTON_SIZE
+            || size.width < MIN_BUTTON_SIZE || size.height < MIN_BUTTON_SIZE) return true;
 
-        // clip the band to the button's own silhouette so light never leaks outside the shape
-        auto stencil = CCSprite::createWithSpriteFrame(spr->displayFrame());
+        // Stencil = the button's own picture. Sprites loaded from a plain .png file
+        // (not from a spritesheet) have no display frame, so build it from the texture.
+        CCSprite* stencil = nullptr;
+        if (auto frame = spr->displayFrame()) {
+            stencil = CCSprite::createWithSpriteFrame(frame);
+        } else if (auto tex = spr->getTexture()) {
+            stencil = CCSprite::createWithTexture(tex);
+            if (stencil) {
+                stencil->setTextureRect(spr->getTextureRect());
+                auto stencilSize = stencil->getContentSize();
+                if (stencilSize.width > 0.f && stencilSize.height > 0.f) {
+                    stencil->setScaleX(size.width / stencilSize.width);
+                    stencil->setScaleY(size.height / stencilSize.height);
+                }
+            }
+        }
+        if (!stencil) return true;
+
+        stencil->setAnchorPoint({ 0.5f, 0.5f });
         stencil->setPosition({ size.width / 2, size.height / 2 });
         auto clip = CCClippingNode::create(stencil);
+        if (!clip) return true;
         clip->setAlphaThreshold(0.25f);
         clip->setContentSize(size);
         clip->setZOrder(100);
 
         auto band = CCSprite::create("glass-sheen.png"_spr);
-        if (!band) return true;
+        if (!band) {
+            static bool warned = false;
+            if (!warned) {
+                warned = true;
+                log::error("GlassHover: glass-sheen.png did not load");
+            }
+            return true;
+        }
         band->setBlendFunc({ GL_SRC_ALPHA, GL_ONE });          // additive: only adds light
         band->setScaleX(size.width * 0.9f / band->getContentSize().width);
         band->setScaleY(size.height * 1.5f / band->getContentSize().height);
@@ -59,8 +87,13 @@ class $modify(GlassButton, CCMenuItemSpriteExtra) {
         f->band = band;
         f->size = size;
         f->idleTimer = 1.f + rand01() * static_cast<float>(Mod::get()->getSettingValue<double>("idle-interval"));
-        this->schedule(schedule_selector(GlassButton::tickGlass));
         return true;
+    }
+
+    // Runs every frame while the button is on screen. No timer, so nothing can outlive the button.
+    void visit() override {
+        tickGlass(CCDirector::sharedDirector()->getDeltaTime());
+        CCMenuItemSpriteExtra::visit();
     }
 
     void tickGlass(float dt) {
@@ -69,8 +102,7 @@ class $modify(GlassButton, CCMenuItemSpriteExtra) {
 
         bool over = this->isSelected();   // pressed (works on mobile too)
 #ifndef GEODE_IS_MOBILE
-        if (!over && this->isEnabled() && nodeIsVisible(this)) {
-            // [tweak 2] getMousePos() should be in the same coordinate space as touches; if hover is offset, convert it here
+        if (!over && this->isEnabled() && this->isVisible()) {
             auto local = this->convertToNodeSpace(getMousePos());
             auto s = this->getContentSize();
             over = CCRect { 0.f, 0.f, s.width, s.height }.containsPoint(local);
@@ -81,7 +113,7 @@ class $modify(GlassButton, CCMenuItemSpriteExtra) {
 
         // soft idle shimmer: when nothing is happening on this button, it occasionally lets one band pass
         auto mod = Mod::get();
-        if (!over && f->t >= 1.f && mod->getSettingValue<bool>("idle-shimmer") && this->isEnabled() && nodeIsVisible(this)) {
+        if (!over && f->t >= 1.f && mod->getSettingValue<bool>("idle-shimmer") && this->isEnabled() && this->isVisible()) {
             f->idleTimer -= dt;
             if (f->idleTimer <= 0.f) {
                 double now = nowSeconds();

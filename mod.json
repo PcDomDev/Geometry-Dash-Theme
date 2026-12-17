@@ -3,7 +3,7 @@
   "gd": { "win": "*", "android": "*", "mac": "*", "ios": "*" },
   "id": "georgii.glass-hover",
   "name": "Glass Hover",
-  "version": "v1.1.0",
+  "version": "v1.1.1",
   "developer": "Georgii",
   "description": "A light band sweeps across buttons when you hover or press them, like glass catching the light.",
   "resources": { "sprites": ["resources/*.png"] },
