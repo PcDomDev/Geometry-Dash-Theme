@@ -3,24 +3,8 @@
   "gd": { "win": "*", "android": "*", "mac": "*", "ios": "*" },
   "id": "georgii.glass-hover",
   "name": "Glass Hover",
-  "version": "v1.2.0",
+  "version": "v1.3.0",
   "developer": "Georgii",
   "description": "A light band sweeps across buttons when you hover or press them, like glass catching the light.",
-  "resources": { "sprites": ["resources/*.png"] },
-  "settings": {
-    "idle-shimmer": {
-      "type": "bool",
-      "name": "Idle shimmer",
-      "description": "Buttons let a soft light band pass on their own, one at a time.",
-      "default": true
-    },
-    "idle-interval": {
-      "type": "float",
-      "name": "Shimmer interval (seconds)",
-      "description": "Average time between idle shimmers on one button.",
-      "default": 8.0,
-      "min": 3.0,
-      "max": 30.0
-    }
-  }
+  "resources": { "sprites": ["resources/*.png"] }
 }

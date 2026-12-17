@@ -1,39 +1,40 @@
-// Glass Hover — a light band sweeps over a button when the cursor enters it (desktop), when it is pressed,
-// and (softly, one button at a time) on its own every few seconds.
+// Glass Hover — a light band sweeps over a button when the cursor enters it (desktop) or when it is pressed.
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CCMenuItemSpriteExtra.hpp>
 #include <Geode/cocos/misc_nodes/CCClippingNode.h>
+#include <Geode/cocos/layers_scenes_transitions_nodes/CCLayer.h>
 #include <Geode/cocos/actions/CCActionInterval.h>
 #include <algorithm>
-#include <chrono>
 #include <cmath>
-#include <cstdlib>
 
 using namespace geode::prelude;
 
-static constexpr float SWEEP_SECONDS = 0.45f;   // duration of one sweep
-static constexpr float MAX_BUTTON_SIZE = 320.f; // ignore huge sprites (backgrounds, banners)
-static constexpr float MIN_BUTTON_SIZE = 16.f;  // ignore tiny sprites (dots, arrows)
-static constexpr double IDLE_GATE_SECONDS = 1.4;  // at most one idle shimmer on screen per this many seconds
+static constexpr float SWEEP_SECONDS = 0.45f;    // duration of one sweep
+static constexpr float MAX_BUTTON_SIZE = 400.f;  // ignore huge sprites (backgrounds, banners)
+static constexpr float MIN_BUTTON_SIZE = 12.f;   // ignore tiny sprites (dots, arrows)
+static constexpr int SHEEN_CLIP_TAG = 0x51A5001;
+static constexpr int SHEEN_BAND_TAG = 0x51A5002;
 
-static float rand01() { return static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX); }
-static double nowSeconds() {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+// True when the node and all its parents are running, visible and not fully transparent.
+static bool isShown(CCNode* node) {
+    if (!node || !node->isRunning()) return false;
+    for (auto n = node; n; n = n->getParent()) {
+        if (!n->isVisible()) return false;
+        if (auto rgba = typeinfo_cast<CCNodeRGBA*>(n)) {
+            if (rgba->getOpacity() == 0) return false;
+        }
+    }
+    return true;
 }
-static double s_lastIdleStart = 0.0;
 
 // Per-frame driver attached to the button with runAction().
-// Cocos stops the action automatically when the button is destroyed or leaves the scene,
-// so no timer can outlive the button. (Overriding visit() does not work here because Geode
-// on Windows does not hook CCMenuItemSpriteExtra::visit / CCNode::visit.)
+// The sheen lives as a tagged child of the button itself, and is looked up by tag every frame,
+// so it can never be a dangling pointer if the button's picture is replaced or freed.
 class GlassTicker : public CCActionInterval {
 public:
-    static GlassTicker* create(CCSprite* band, CCSize const& size) {
+    static GlassTicker* create() {
         auto ret = new GlassTicker();
         if (ret && ret->initWithDuration(0.f)) {
-            ret->m_band = band;
-            ret->m_size = size;
-            ret->m_idleTimer = 1.f + rand01() * static_cast<float>(Mod::get()->getSettingValue<double>("idle-interval"));
             ret->autorelease();
             return ret;
         }
@@ -41,47 +42,39 @@ public:
         return nullptr;
     }
 
-    void startWithTarget(CCNode* target) override {
-        CCActionInterval::startWithTarget(target);
-    }
-
     void step(float dt) override {
-        auto item = static_cast<CCMenuItemSpriteExtra*>(m_pTarget);
-        if (!item || !m_band) return;
+        auto item = typeinfo_cast<CCMenuItemSpriteExtra*>(m_pTarget);
+        if (!item) return;
+        auto clip = static_cast<CCClippingNode*>(item->getChildByTag(SHEEN_CLIP_TAG));
+        auto band = clip ? static_cast<CCSprite*>(clip->getChildByTag(SHEEN_BAND_TAG)) : nullptr;
+        if (!clip || !band) return;
 
-        bool over = item->isSelected();   // pressed (works on mobile too)
+        bool shown = item->isEnabled() && isShown(item);
+        bool pressed = shown && item->isSelected();
+        bool over = pressed;
 #ifndef GEODE_IS_MOBILE
-        if (!over && item->isEnabled() && nodeIsVisible(item)) {
-            auto local = item->convertToNodeSpace(cocos::getMousePos());
-            over = CCRect { 0.f, 0.f, m_size.width, m_size.height }.containsPoint(local);
-        }
-#endif
-        if (over && !m_wasOver) { m_t = 0.f; m_strength = 1.f; }    // restart the sweep on enter / press
-        m_wasOver = over;
-
-        // soft idle shimmer: when nothing is happening on this button, it occasionally lets one band pass
-        auto mod = Mod::get();
-        if (!over && m_t >= 1.f && mod->getSettingValue<bool>("idle-shimmer") && item->isEnabled() && nodeIsVisible(item)) {
-            m_idleTimer -= dt;
-            if (m_idleTimer <= 0.f) {
-                double now = nowSeconds();
-                float interval = static_cast<float>(mod->getSettingValue<double>("idle-interval"));
-                if (now - s_lastIdleStart > IDLE_GATE_SECONDS) {   // global gate: one shimmer at a time
-                    s_lastIdleStart = now;
-                    m_t = 0.f;
-                    m_strength = 0.55f;
-                }
-                m_idleTimer = interval * (0.7f + 0.6f * rand01());
+        if (!over && shown) {
+            auto size = clip->getContentSize();
+            if (size.width > 0.f && size.height > 0.f) {
+                auto local = item->convertToNodeSpace(cocos::getMousePos());
+                over = CCRect { 0.f, 0.f, size.width, size.height }.containsPoint(local);
             }
         }
+#endif
+        if ((over && !m_wasOver) || (pressed && !m_wasPressed)) {
+            m_t = 0.f;   // restart the sweep on enter / press
+        }
+        m_wasOver = over;
+        m_wasPressed = pressed;
 
         if (m_t < 1.f) {
             m_t = std::min(1.f, m_t + std::max(0.f, dt) / SWEEP_SECONDS);
             float e = m_t * m_t * (3.f - 2.f * m_t);                       // smoothstep
-            m_band->setPositionX(-0.6f * m_size.width + e * 2.2f * m_size.width);
-            m_band->setOpacity(static_cast<GLubyte>(std::sin(m_t * 3.14159f) * 190.f * m_strength));
-        } else {
-            m_band->setOpacity(0);
+            auto size = clip->getContentSize();
+            band->setPositionX(-0.6f * size.width + e * 2.2f * size.width);
+            band->setOpacity(static_cast<GLubyte>(std::sin(m_t * 3.14159f) * 190.f));
+        } else if (band->getOpacity() != 0) {
+            band->setOpacity(0);
         }
     }
 
@@ -91,49 +84,58 @@ public:
     CCObject* copyWithZone(CCZone*) override { return nullptr; }
 
 private:
-    CCSprite* m_band = nullptr;
-    CCSize m_size {};
-    float m_t = 1.f;            // sweep progress 0..1 (1 = idle)
-    float m_strength = 1.f;     // 1 = hover/press, <1 = soft idle shimmer
-    float m_idleTimer = 0.f;    // seconds until this button wants to shimmer again
+    float m_t = 1.f;               // sweep progress 0..1 (1 = idle)
     bool m_wasOver = false;
+    bool m_wasPressed = false;
 };
 
 class $modify(GlassButton, CCMenuItemSpriteExtra) {
     bool init(CCNode* normalSprite, CCNode* selectedSprite, CCObject* target, SEL_MenuHandler callback) {
         if (!CCMenuItemSpriteExtra::init(normalSprite, selectedSprite, target, callback)) return false;
+        if (!normalSprite) return true;
 
-        auto spr = typeinfo_cast<CCSprite*>(normalSprite);
-        if (!spr) return true;
-        auto size = spr->getContentSize();
+        auto size = normalSprite->getContentSize();
         if (size.width > MAX_BUTTON_SIZE || size.height > MAX_BUTTON_SIZE
             || size.width < MIN_BUTTON_SIZE || size.height < MIN_BUTTON_SIZE) return true;
 
-        // Stencil = the button's own picture. Sprites loaded from a plain .png file
-        // (not from a spritesheet) have no display frame, so build it from the texture.
-        CCSprite* stencil = nullptr;
-        if (auto frame = spr->displayFrame()) {
-            stencil = CCSprite::createWithSpriteFrame(frame);
-        } else if (auto tex = spr->getTexture()) {
-            stencil = CCSprite::createWithTexture(tex);
-            if (stencil) {
-                stencil->setTextureRect(spr->getTextureRect());
-                auto stencilSize = stencil->getContentSize();
-                if (stencilSize.width > 0.f && stencilSize.height > 0.f) {
-                    stencil->setScaleX(size.width / stencilSize.width);
-                    stencil->setScaleY(size.height / stencilSize.height);
+        // Stencil = the shape the sheen is clipped to. For sprites we copy the picture itself;
+        // sprites loaded from a plain .png file (not from a spritesheet) have no display frame,
+        // so build it from the texture. For other nodes fall back to a plain rectangle.
+        CCNode* stencil = nullptr;
+        if (auto spr = typeinfo_cast<CCSprite*>(normalSprite)) {
+            if (auto frame = spr->displayFrame()) {
+                stencil = CCSprite::createWithSpriteFrame(frame);
+            }
+            if (!stencil) {
+                if (auto tex = spr->getTexture()) {
+                    auto copy = CCSprite::createWithTexture(tex);
+                    if (copy) {
+                        copy->setTextureRect(spr->getTextureRect());
+                        copy->setAnchorPoint({ 0.f, 0.f });
+                        auto copySize = copy->getContentSize();
+                        if (copySize.width > 0.f && copySize.height > 0.f) {
+                            copy->setScaleX(size.width / copySize.width);
+                            copy->setScaleY(size.height / copySize.height);
+                        }
+                        stencil = copy;
+                    }
                 }
             }
         }
+        if (!stencil) {
+            auto rect = CCLayerColor::create({ 255, 255, 255, 255 }, size.width, size.height);
+            if (rect) rect->setAnchorPoint({ 0.f, 0.f });
+            stencil = rect;
+        }
         if (!stencil) return true;
+        stencil->setPosition({ 0.f, 0.f });
 
-        stencil->setAnchorPoint({ 0.5f, 0.5f });
-        stencil->setPosition({ size.width / 2, size.height / 2 });
         auto clip = CCClippingNode::create(stencil);
         if (!clip) return true;
         clip->setAlphaThreshold(0.25f);
         clip->setContentSize(size);
-        clip->setZOrder(100);
+        clip->setAnchorPoint({ 0.f, 0.f });
+        clip->setPosition({ 0.f, 0.f });
 
         auto band = CCSprite::create("glass-sheen.png"_spr);
         if (!band) {
@@ -149,11 +151,14 @@ class $modify(GlassButton, CCMenuItemSpriteExtra) {
         band->setScaleY(size.height * 1.5f / band->getContentSize().height);
         band->setPosition({ -size.width, size.height / 2 });
         band->setOpacity(0);
-        clip->addChild(band);
-        spr->addChild(clip);
+        clip->addChild(band, 0, SHEEN_BAND_TAG);
+
+        // The overlay is a child of the button (not of its picture), so it stays in place even
+        // when the game swaps or hides the normal sprite.
+        this->addChild(clip, 100, SHEEN_CLIP_TAG);
 
         // This is an action (not a scheduler timer), so it is tied to the button's lifetime.
-        if (auto ticker = GlassTicker::create(band, size)) {
+        if (auto ticker = GlassTicker::create()) {
             this->runAction(ticker);
         }
 
