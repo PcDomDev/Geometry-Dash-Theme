@@ -20,7 +20,8 @@ static void syncClipToPicture(CCMenuItemSpriteExtra* item, CCClippingNode* clip)
     auto normal = item->getNormalImage();
     if (!normal) return;
     clip->setPosition(item->convertToNodeSpace(normal->convertToWorldSpace(CCPointZero)));
-    clip->setScale(normal->getScale());
+    clip->setScaleX(normal->getScaleX());
+    clip->setScaleY(normal->getScaleY());
 }
 
 // True when the node and all its parents are running, visible and not fully transparent.
@@ -35,7 +36,9 @@ static bool isShown(CCNode* node) {
     return true;
 }
 
-// Per-frame driver attached to the button with runAction().
+// Per-frame driver attached to the clip node with runAction().
+// It must not run on the button itself: CCMenuItemSpriteExtra::activate() calls
+// stopAllActions() on the button when it is pressed, which would freeze the sheen.
 // The sheen lives as a tagged child of the button itself, and is looked up by tag every frame,
 // so it can never be a dangling pointer if the button's picture is replaced or freed.
 class GlassTicker : public CCActionInterval {
@@ -51,11 +54,12 @@ public:
     }
 
     void step(float dt) override {
-        auto item = typeinfo_cast<CCMenuItemSpriteExtra*>(m_pTarget);
+        auto clip = typeinfo_cast<CCClippingNode*>(m_pTarget);
+        if (!clip) return;
+        auto item = typeinfo_cast<CCMenuItemSpriteExtra*>(clip->getParent());
         if (!item) return;
-        auto clip = static_cast<CCClippingNode*>(item->getChildByTag(SHEEN_CLIP_TAG));
-        auto band = clip ? static_cast<CCSprite*>(clip->getChildByTag(SHEEN_BAND_TAG)) : nullptr;
-        if (!clip || !band) return;
+        auto band = static_cast<CCSprite*>(clip->getChildByTag(SHEEN_BAND_TAG));
+        if (!band) return;
 
         syncClipToPicture(item, clip);
 
@@ -138,10 +142,12 @@ class $modify(GlassButton, CCMenuItemSpriteExtra) {
         }
         if (!stencil) {
             auto rect = CCLayerColor::create({ 255, 255, 255, 255 }, size.width, size.height);
-            if (rect) rect->setAnchorPoint({ 0.f, 0.f });
             stencil = rect;
         }
         if (!stencil) return true;
+        // A CCSprite has a default anchor point of (0.5, 0.5); without this the mask
+        // would sit half a button down and to the left.
+        stencil->setAnchorPoint({ 0.f, 0.f });
         stencil->setPosition({ 0.f, 0.f });
 
         auto clip = CCClippingNode::create(stencil);
@@ -173,8 +179,10 @@ class $modify(GlassButton, CCMenuItemSpriteExtra) {
         syncClipToPicture(this, clip);
 
         // This is an action (not a scheduler timer), so it is tied to the button's lifetime.
+        // It runs on the clip node, not on the button, so the button's own stopAllActions()
+        // on press does not stop it.
         if (auto ticker = GlassTicker::create()) {
-            this->runAction(ticker);
+            clip->runAction(ticker);
         }
 
         static bool logged = false;
